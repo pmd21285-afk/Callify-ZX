@@ -1,0 +1,93 @@
+name: Callify ZX Zero-Budget FCM Push
+
+# Free manual dispatch workflow using GitHub Actions Secrets (no Firebase Blaze / Cloud Functions needed).
+# Required repository secret: FIREBASE_SERVICE_ACCOUNT_JSON
+# NEVER commit service account credentials to this repository or the Android APK.
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_type:
+        description: "Delivery target (topic, uid, or token)"
+        required: true
+        default: "topic"
+        type: choice
+        options:
+          - topic
+          - uid
+          - token
+      target_value:
+        description: "Topic (callify_all_users / callify_updates), Firebase UID, or single FCM device token"
+        required: true
+        default: "callify_updates"
+      notification_type:
+        description: "Notification event type"
+        required: true
+        default: "update_announcement"
+        type: choice
+        options:
+          - app_update
+          - update_announcement
+          - feature_announcement
+          - maintenance
+          - security_alert
+      title:
+        description: "Notification title"
+        required: true
+      body:
+        description: "Notification message body"
+        required: true
+      event_id:
+        description: "Unique event ID for client deduplication (leave blank to auto-generate)"
+        required: false
+        default: ""
+      version_code:
+        description: "Optional versionCode (for app_update)"
+        required: false
+        default: ""
+      version_name:
+        description: "Optional versionName (for app_update)"
+        required: false
+        default: ""
+      size_label:
+        description: "Optional APK size label e.g. 77.5 MB (for app_update)"
+        required: false
+        default: ""
+      target_uids:
+        description: "Optional comma-separated Firebase UIDs (client-side filter when using topic)"
+        required: false
+        default: ""
+
+jobs:
+  send-fcm:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install firebase-admin
+        run: npm install --no-save firebase-admin
+
+      - name: Dispatch FCM HTTP v1 data push
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          FIRESTORE_DATABASE_ID: "ai-studio-android-callify-ee0d4062-2f1d-471a-8e97-a59778526aac"
+          TARGET_TYPE: ${{ inputs.target_type }}
+          TARGET_VALUE: ${{ inputs.target_value }}
+          NOTIFICATION_TYPE: ${{ inputs.notification_type }}
+          NOTIF_TITLE: ${{ inputs.title }}
+          NOTIF_BODY: ${{ inputs.body }}
+          EVENT_ID: ${{ inputs.event_id }}
+          VERSION_CODE: ${{ inputs.version_code }}
+          VERSION_NAME: ${{ inputs.version_name }}
+          SIZE_LABEL: ${{ inputs.size_label }}
+          TARGET_UIDS: ${{ inputs.target_uids }}
+        run: node scripts/send_fcm_push_v1.mjs

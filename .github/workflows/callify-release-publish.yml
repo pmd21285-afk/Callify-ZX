@@ -1,0 +1,228 @@
+name: Callify ZX Zero-Budget Release Publisher
+
+# Automatically runs when you publish a GitHub Release with a signed .apk asset attached.
+# 1. Verifies APK integrity (ZIP test, byte size, SHA-256 checksum)
+# 2. Generates update_manifest.json with the REAL GitHub Releases HTTPS URL
+# 3. Uploads update_manifest.json back to the release (permanent .../releases/latest/download/update_manifest.json URL)
+# 4. If FIREBASE_SERVICE_ACCOUNT_JSON secret is configured:
+#    - Updates Firestore app_updates/latest + app_update_history in the named database
+#    - Automatically sends an FCM HTTP v1 push notification to topic "callify_updates"
+#
+# Zero-Budget: GitHub Free + Firebase Spark Plan ONLY. No Blaze, no billing, no secrets in APK.
+
+permissions:
+  contents: write
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Existing GitHub Release tag (e.g. v1.5.2)"
+        required: true
+      version_code:
+        description: "Android versionCode (e.g. 4 or 5)"
+        required: true
+      version_name:
+        description: "Android versionName (e.g. 1.5.2 or 1.5.3)"
+        required: true
+      update_type:
+        description: "Update type"
+        required: true
+        default: "normal"
+        type: choice
+        options:
+          - normal
+          - important
+          - critical
+      min_supported_version_code:
+        description: "Minimum supported versionCode (0 = optional for everyone)"
+        required: false
+        default: "0"
+      title:
+        description: "Update title"
+        required: false
+        default: ""
+      whats_new:
+        description: "What's New bullets (separated by semicolon ;)"
+        required: false
+        default: "Performance improvements and stability upgrades"
+      bug_fixes:
+        description: "Bug Fix bullets (separated by semicolon ;)"
+        required: false
+        default: ""
+      send_push:
+        description: "Send automatic FCM HTTP v1 push to callify_updates"
+        required: true
+        default: true
+        type: boolean
+
+jobs:
+  publish-manifest-and-push:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Resolve release tag and download APK asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-$EVENT_TAG}"
+          if [[ -z "$TAG" ]]; then
+            echo "ERROR: Could not determine release tag." >&2
+            exit 1
+          fi
+          mkdir -p release_work
+          gh release download "$TAG" --repo "$REPO" --pattern "*.apk" --dir release_work --clobber
+          APK_FILE="$(find release_work -maxdepth 1 -name '*.apk' | head -n 1)"
+          if [[ -z "$APK_FILE" || ! -f "$APK_FILE" ]]; then
+            echo "ERROR: No .apk asset found on release $TAG. Attach your signed APK to the GitHub Release first." >&2
+            exit 1
+          fi
+          APK_NAME="$(basename "$APK_FILE")"
+          APK_SIZE="$(stat -c%s "$APK_FILE")"
+          APK_SHA256="$(sha256sum "$APK_FILE" | awk '{print tolower($1)}')"
+          python3 - "$APK_FILE" <<'PY'
+          import sys, zipfile
+          path = sys.argv[1]
+          with zipfile.ZipFile(path, "r") as z:
+              bad = z.testzip()
+              if bad is not None:
+                  raise SystemExit(f"Corrupt ZIP entry in APK: {bad}")
+              print(f"ZIP_OK entries={len(z.namelist())}")
+          PY
+          FULL_URL="https://github.com/${REPO}/releases/download/${TAG}/${APK_NAME}"
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          echo "APK_FILE=$APK_FILE" >> "$GITHUB_ENV"
+          echo "APK_NAME=$APK_NAME" >> "$GITHUB_ENV"
+          echo "APK_SIZE=$APK_SIZE" >> "$GITHUB_ENV"
+          echo "APK_SHA256=$APK_SHA256" >> "$GITHUB_ENV"
+          echo "FULL_APK_URL=$FULL_URL" >> "$GITHUB_ENV"
+          echo "Verified APK: $APK_NAME ($APK_SIZE bytes) sha256=$APK_SHA256"
+          echo "Real HTTPS URL: $FULL_URL"
+
+      - name: Generate update_manifest.json
+        env:
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          INPUT_UPDATE_TYPE: ${{ inputs.update_type }}
+          INPUT_MIN_VC: ${{ inputs.min_supported_version_code }}
+          INPUT_TITLE: ${{ inputs.title }}
+          INPUT_WHATS_NEW: ${{ inputs.whats_new }}
+          INPUT_BUG_FIXES: ${{ inputs.bug_fixes }}
+          RELEASE_BODY: ${{ github.event.release.body }}
+          RELEASE_NAME: ${{ github.event.release.name }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          from datetime import datetime, timezone
+
+          tag = os.environ["RELEASE_TAG"]
+          v_name = (os.environ.get("INPUT_VERSION_NAME") or "").strip()
+          if not v_name:
+              v_name = tag.lstrip("vV").strip() or "1.5.2"
+
+          v_code_raw = (os.environ.get("INPUT_VERSION_CODE") or "").strip()
+          body = os.environ.get("RELEASE_BODY") or ""
+          if not v_code_raw:
+              m = re.search(r"versionCode\s*[:=]\s*(\d+)", body, re.IGNORECASE)
+              v_code_raw = m.group(1) if m else ""
+          if not v_code_raw:
+              raise SystemExit(
+                  "ERROR: Missing versionCode. Provide it via workflow_dispatch or include 'versionCode=5' in the GitHub Release notes."
+              )
+          v_code = int(v_code_raw)
+          min_vc = int((os.environ.get("INPUT_MIN_VC") or "0").strip() or "0")
+          update_type = (os.environ.get("INPUT_UPDATE_TYPE") or "").strip().lower()
+          if not update_type:
+              update_type = "critical" if "[critical]" in body.lower() else ("important" if "[important]" in body.lower() else "normal")
+          is_mandatory = update_type == "critical" or "mandatory=true" in body.lower()
+
+          title = (os.environ.get("INPUT_TITLE") or os.environ.get("RELEASE_NAME") or f"Callify ZX v{v_name}").strip()[:100]
+          whats_new = [x.strip() for x in (os.environ.get("INPUT_WHATS_NEW") or "").split(";") if x.strip()]
+          bug_fixes = [x.strip() for x in (os.environ.get("INPUT_BUG_FIXES") or "").split(";") if x.strip()]
+          if not whats_new and body.strip():
+              for line in body.splitlines():
+                  clean = line.strip().lstrip("-*• ").strip()
+                  if clean and "versioncode" not in clean.lower() and "mandatory=" not in clean.lower():
+                      whats_new.append(clean[:180])
+                  if len(whats_new) >= 8:
+                      break
+          if not whats_new:
+              whats_new = [f"Callify ZX v{v_name} released on GitHub Releases"]
+
+          encoded_notes = [f"[TYPE:{update_type.upper()}]", f"[BUILD:{v_code}]"]
+          if min_vc > 0:
+              encoded_notes.append(f"[MIN_VC:{min_vc}]")
+          encoded_notes.extend([f"[NEW] {n}" for n in whats_new[:12]])
+          encoded_notes.extend([f"[FIX] {f}" for f in bug_fixes[:12]])
+
+          manifest = {
+              "versionCode": v_code,
+              "versionName": v_name,
+              "buildNumber": v_code,
+              "title": title,
+              "releaseDate": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+              "updateType": update_type,
+              "minSupportedVersionCode": min_vc,
+              "isMandatory": is_mandatory,
+              "published": True,
+              "authorName": "Callify ZX GitHub Release",
+              "fullApkUrl": os.environ["FULL_APK_URL"],
+              "fullApkSha256": os.environ["APK_SHA256"],
+              "fullApkSizeBytes": int(os.environ["APK_SIZE"]),
+              "releaseNotes": encoded_notes[:30],
+              "bugFixes": bug_fixes[:12],
+              "deltaUpdates": [],
+          }
+          with open("release_work/update_manifest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+          with open(f"release_work/update_manifest_v{v_name}.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+          print("Generated manifest:")
+          print(json.dumps(manifest, indent=2))
+          PY
+
+      - name: Upload manifest JSON assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh release upload "$RELEASE_TAG" release_work/update_manifest.json release_work/update_manifest_v*.json --repo "$REPO" --clobber
+          echo "Permanent HTTPS manifest URL:"
+          echo "https://github.com/${REPO}/releases/latest/download/update_manifest.json"
+
+      - name: Install firebase-admin (if secret configured)
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          if [[ -z "${FIREBASE_SERVICE_ACCOUNT_JSON:-}" ]]; then
+            echo "Skipping firebase-admin install (FIREBASE_SERVICE_ACCOUNT_JSON secret not configured yet)."
+            exit 0
+          fi
+          npm install --no-save firebase-admin
+
+      - name: Publish manifest to Firestore & send automatic FCM HTTP v1 push
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          FIRESTORE_DATABASE_ID: "ai-studio-android-callify-ee0d4062-2f1d-471a-8e97-a59778526aac"
+          MANIFEST_PATH: "release_work/update_manifest.json"
+          SEND_PUSH: ${{ inputs.send_push == false && 'false' || 'true' }}
+        run: |
+          if [[ -z "${FIREBASE_SERVICE_ACCOUNT_JSON:-}" ]]; then
+            echo "NOTE: FIREBASE_SERVICE_ACCOUNT_JSON secret is not set yet. Manifest was uploaded to GitHub Releases only."
+            echo "Add FIREBASE_SERVICE_ACCOUNT_JSON in GitHub -> Settings -> Secrets -> Actions to enable automatic Firestore publish & FCM push."
+            exit 0
+          fi
+          node scripts/publish_release_firestore_and_fcm.mjs

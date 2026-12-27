@@ -1,0 +1,31 @@
+{
+  "versionCode": 4,
+  "versionName": "1.5.2",
+  "buildNumber": 4,
+  "title": "Callify ZX v1.5.2 — Smart Update & Universal Push Repair",
+  "releaseDate": "2026-12-27",
+  "updateType": "normal",
+  "minSupportedVersionCode": 0,
+  "isMandatory": false,
+  "published": false,
+  "authorName": "Callify ZX Admin",
+  "fullApkUrl": "",
+  "fullApkSha256": "16172b79582ad3397dd5bc062e520e8c1936b07c9ccb162a4241ab93f9b040f8",
+  "fullApkSizeBytes": 81315119,
+  "signerCertificateSha256": "8b31e5db74b684cb97f9d2c6fb1c0ec6f447753cd3a0aa75852e7f38007ae9da",
+  "releaseNotes": [
+    "[TYPE:NORMAL]",
+    "[BUILD:4]",
+    "[NEW] Upgraded Smart Update Center with clear diagnostics for empty, network, permission, and invalid manifest states",
+    "[NEW] Admin Update Publishing Dashboard with Build Number, Update Type, Min Supported Version Code, Bug Fixes, duplicate protection, and JSON export",
+    "[NEW] Zero-budget Admin Push & Notifications panel supporting All Users or Specific UID targeting and secret-free FCM HTTP v1 payload export",
+    "[FIX] Separated empty app_updates/latest state from network/permission errors and added clean Retry Check",
+    "[FIX] Added dedicated announcement and security notification channels, event deduplication, tap routing, and logout cleanup"
+  ],
+  "bugFixes": [
+    "Separated empty app_updates/latest state from network/permission errors and added clean Retry Check",
+    "Added dedicated announcement and security notification channels, event deduplication, tap routing, and logout cleanup"
+  ],
+  "deltaUpdates": [],
+  "_publishNote": "Upload releases/Callify_ZX_v1.5.2.apk to free HTTPS hosting (e.g., GitHub Releases), set fullApkUrl to the direct https:// download URL, set published=true, and publish from Admin Panel -> Smart Update Dashboard."
+}
